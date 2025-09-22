@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Gym Trainer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0a0a0a;
+            color: #e2e8f0;
+        }
+        .container {
+            max-width: 960px;
+        }
+        canvas {
+            background-color: #000;
+        }
+        .message-box {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 1rem 2rem;
+            border-radius: 0.5rem;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.5s ease-in-out;
+            text-align: center;
+        }
+        .message-box.show {
+            opacity: 1;
+        }
+        .success {
+            background-color: #38a169;
+        }
+        .error {
+            background-color: #e53e3e;
+        }
+        .info {
+            background-color: #3182ce;
+        }
+        
+        .btn-gradient {
+            background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(116, 75, 162, 0.4);
+        }
+        .btn-gradient:hover {
+            transform: scale(1.05);
+            background: linear-gradient(90deg, #764ba2 0%, #667eea 100%);
+        }
+        .btn-gradient-red {
+            background: linear-gradient(90deg, #ff416c 0%, #ff4b2b 100%);
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(255, 75, 43, 0.4);
+        }
+        .btn-gradient-red:hover {
+            transform: scale(1.05);
+            background: linear-gradient(90deg, #ff4b2b 0%, #ff416c 100%);
+        }
+
+        .neon-border {
+            border: 2px solid #667eea;
+            box-shadow: 0 0 10px #667eea, 0 0 20px #667eea inset;
+            transition: all 0.3s ease;
+        }
+        
+        @keyframes pulse {
+            0% {
+                box-shadow: 0 0 5px #ff416c;
+            }
+            50% {
+                box-shadow: 0 0 20px #ff416c;
+            }
+            100% {
+                box-shadow: 0 0 5px #ff416c;
+            }
+        }
+        .feedback-glow {
+            animation: pulse 2s infinite;
+        }
+
+        .stat-glow {
+            box-shadow: 0 0 5px #667eea;
+        }
+        
+    </style>
+</head>
+<body class="bg-[#0a0a0a] text-gray-100 flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div id="message-container"></div>
+
+    <div class="container w-full bg-[#111] rounded-3xl shadow-2xl p-8 flex flex-col items-center border-4 border-transparent neon-border">
+        <h1 class="text-4xl sm:text-5xl font-bold mb-4 text-center tracking-wider text-[#667eea]">
+            AI Home Trainer
+        </h1>
+        <p class="text-gray-400 mb-8 text-center text-lg tracking-wide">
+            Your personal trainer, powered by AI. Get real-time posture correction for your dumbbell curls. Press start and allow camera access.
+        </p>
+
+        <div class="relative w-full aspect-video rounded-3xl overflow-hidden border-4 border-[#667eea] mb-6 shadow-xl">
+            <video id="video" class="w-full h-full object-cover" autoplay playsinline></video>
+            <canvas id="canvas" class="absolute top-0 left-0 w-full h-full"></canvas>
+            <div id="loading" class="absolute inset-0 flex items-center justify-center bg-black bg-opacity-80 z-10 hidden">
+                <div class="text-[#667eea] text-xl animate-pulse tracking-wide">Loading AI model...</div>
+            </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row justify-center items-center space-y-4 sm:space-y-0 sm:space-x-6 w-full mt-4">
+            <button id="startButton" class="w-full sm:w-auto text-white font-bold py-4 px-12 rounded-full transition-all duration-300 transform shadow-lg btn-gradient uppercase tracking-wide">
+                Start Training
+            </button>
+            <button id="stopButton" class="w-full sm:w-auto text-white font-bold py-4 px-12 rounded-full transition-all duration-300 transform shadow-lg btn-gradient-red uppercase tracking-wide hidden">
+                Stop Training
+            </button>
+        </div>
+        
+        <div id="stats" class="mt-8 w-full p-6 bg-[#1e1e1e] rounded-xl text-center font-bold text-3xl text-[#667eea] shadow-inner stat-glow">
+            Reps: <span id="repCount">0</span>
+        </div>
+
+        <div id="feedback" class="mt-4 w-full p-6 bg-[#1e1e1e] rounded-xl text-center font-semibold text-xl text-[#ff416c] shadow-inner hidden">
+            <span id="feedback-text" class="tracking-wide">Stand still to begin.</span>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const startButton = document.getElementById('startButton');
+        const stopButton = document.getElementById('stopButton');
+        const feedbackDiv = document.getElementById('feedback');
+        const feedbackText = document.getElementById('feedback-text');
+        const loadingDiv = document.getElementById('loading');
+        const messageContainer = document.getElementById('message-container');
+        const repCountElement = document.getElementById('repCount');
+
+        let stream = null;
+        let pose;
+        let camera;
+        let repCount = 0;
+        let isDown = false;
+        let isUp = false;
+        let isLowering = false;
+        let isCorrectForm = true;
+        let incorrectFrames = 0;
+        const feedbackThreshold = 60; 
+        let lastElbowAngle = null;
+        let lastShoulderAngle = null;
+
+        const showMessage = (text, type = 'info', duration = 3000) => {
+            const messageBox = document.createElement('div');
+            messageBox.className = `message-box ${type}`;
+            messageBox.textContent = text;
+            messageContainer.appendChild(messageBox);
+
+            setTimeout(() => {
+                messageBox.classList.add('show');
+            }, 10);
+
+            setTimeout(() => {
+                messageBox.classList.remove('show');
+                setTimeout(() => {
+                    messageContainer.removeChild(messageBox);
+                }, 500);
+            }, duration);
+        };
+        
+        // This function will calculate the angle between three landmarks
+        const calculateAngle = (A, B, C) => {
+            const rA = { x: A.x, y: A.y };
+            const rB = { x: B.x, y: B.y };
+            const rC = { x: C.x, y: C.y };
+
+            const angleRad = Math.atan2(rC.y - rB.y, rC.x - rB.x) - Math.atan2(rA.y - rB.y, rA.x - rB.x);
+            let angleDeg = Math.abs(angleRad * 180.0 / Math.PI);
+
+            if (angleDeg > 180.0) {
+                angleDeg = 360 - angleDeg;
+            }
+            return angleDeg;
+        };
+        
+        const onResults = (results) => {
+            ctx.save();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+            if (results.poseLandmarks) {
+                const leftShoulder = results.poseLandmarks[11];
+                const leftElbow = results.poseLandmarks[13];
+                const leftWrist = results.poseLandmarks[15];
+                const rightShoulder = results.poseLandmarks[12];
+                const rightElbow = results.poseLandmarks[14];
+                const rightWrist = results.poseLandmarks[16];
+                const leftHip = results.poseLandmarks[23];
+                const rightHip = results.poseLandmarks[24];
+
+                let formIssueDetected = false;
+                let feedbackMessage = "";
+                
+                if (leftShoulder && leftElbow && leftWrist && rightShoulder && rightElbow && rightWrist && leftHip && rightHip) {
+                    const leftElbowAngle = calculateAngle(leftShoulder, leftElbow, leftWrist);
+                    const rightElbowAngle = calculateAngle(rightShoulder, rightElbow, rightWrist);
+                    const leftShoulderAngle = calculateAngle(leftElbow, leftShoulder, leftHip);
+                    const rightShoulderAngle = calculateAngle(rightElbow, rightShoulder, rightHip);
+                    
+                    const drawColor = '#38b2ac';
+
+                    // Check for shoulder form
+                    if (leftShoulderAngle < 80 || rightShoulderAngle < 80) {
+                        feedbackMessage = "Keep your shoulders back!";
+                        formIssueDetected = true;
+                    } else if (leftShoulderAngle > 100 || rightShoulderAngle > 100) {
+                        feedbackMessage = "Don't shrug your shoulders!";
+                        formIssueDetected = true;
+                    }
+
+                    // Check for swinging
+                    if (lastElbowAngle !== null) {
+                        const elbowChange = Math.abs(leftElbowAngle - lastElbowAngle);
+                        if (elbowChange > 10 && (isDown || isLowering)) { // A change of > 10 degrees per frame is too fast
+                            feedbackMessage = "Slow down, no swinging!";
+                            formIssueDetected = true;
+                        }
+                    }
+                    
+                    if (formIssueDetected) {
+                        incorrectFrames++;
+                        if (incorrectFrames > feedbackThreshold) {
+                            feedbackText.textContent = feedbackMessage;
+                            feedbackDiv.classList.add('bg-red-600', 'text-red-200');
+                            feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-gray-700', 'text-teal-300');
+                            isCorrectForm = false;
+                            feedbackDiv.classList.add('feedback-glow');
+                        } else {
+                            isCorrectForm = true;
+                            feedbackDiv.classList.remove('feedback-glow');
+                        }
+                    } else {
+                        incorrectFrames = 0;
+                        isCorrectForm = true;
+                        feedbackDiv.classList.remove('feedback-glow');
+                    }
+                    
+                    // Rep counting and state machine logic
+                    if (leftElbowAngle > 160 && !isUp) {
+                        // Starting position
+                        isDown = true;
+                        isLowering = false;
+                        if(isCorrectForm) {
+                            feedbackText.textContent = "Arms extended. Ready to curl.";
+                            feedbackDiv.classList.add('bg-[#1e1e1e]', 'text-[#667eea]');
+                            feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-red-600', 'text-red-200');
+                        }
+                    } else if (leftElbowAngle < 70 && isDown) {
+                        // Peak contraction
+                        isUp = true;
+                        isDown = false;
+                        if(isCorrectForm) {
+                            feedbackText.textContent = "Great contraction! Squeeze the biceps.";
+                            feedbackDiv.classList.add('bg-green-600', 'text-green-200');
+                            feedbackDiv.classList.remove('bg-red-600', 'text-red-200', 'bg-[#1e1e1e]', 'text-[#667eea]');
+                        }
+                    } else if (leftElbowAngle < lastElbowAngle && isDown) {
+                        // Curling
+                        if (isCorrectForm) {
+                            feedbackText.textContent = "Good! Keep elbows tucked in.";
+                            feedbackDiv.classList.add('bg-[#1e1e1e]', 'text-[#667eea]');
+                            feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-red-600', 'text-red-200');
+                        }
+                    } else if (leftElbowAngle > lastElbowAngle && isUp) {
+                        // Lowering
+                        isLowering = true;
+                        if (isCorrectForm) {
+                           feedbackText.textContent = "Lower slowly. Control the movement.";
+                           feedbackDiv.classList.add('bg-[#1e1e1e]', 'text-[#667eea]');
+                           feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-red-600', 'text-red-200');
+                        }
+                    }
+
+                    if (leftElbowAngle > 160 && isUp) {
+                        if (isCorrectForm) {
+                            repCount++;
+                            repCountElement.textContent = repCount;
+                            feedbackText.textContent = `Rep ${repCount} counted! Lower the weight slowly.`;
+                            feedbackDiv.classList.add('bg-green-600', 'text-green-200');
+                            feedbackDiv.classList.remove('bg-red-600', 'text-red-200', 'bg-[#1e1e1e]', 'text-[#667eea]');
+                        } else {
+                            feedbackText.textContent = `Rep not counted. Correct your form!`;
+                            feedbackDiv.classList.add('bg-red-600', 'text-red-200');
+                            feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-[#1e1e1e]', 'text-[#667eea]');
+                            isCorrectForm = true; 
+                        }
+                        isDown = false;
+                        isUp = false;
+                    }
+
+
+                    // Draw landmarks and connections with dynamic colors
+                    drawConnectors(ctx, results.poseLandmarks, Pose.POSE_CONNECTIONS, { color: drawColor, lineWidth: 4 });
+                    drawLandmarks(ctx, results.poseLandmarks, { color: '#68d391', lineWidth: 2, radius: 8 });
+
+                    const drawCorrectiveElbow = (landmarks, color) => {
+                        if (!landmarks) return;
+                        const elbow = landmarks[13];
+                        const wrist = landmarks[15];
+                        const shoulder = landmarks[11];
+                        if (elbow && wrist && shoulder) {
+                             ctx.beginPath();
+                             ctx.moveTo(shoulder.x * canvas.width, shoulder.y * canvas.height);
+                             ctx.lineTo(elbow.x * canvas.width, elbow.y * canvas.height);
+                             ctx.lineTo(wrist.x * canvas.width, wrist.y * canvas.height);
+                             ctx.strokeStyle = color;
+                             ctx.lineWidth = 6;
+                             ctx.stroke();
+                        }
+                        const rElbow = landmarks[14];
+                        const rWrist = landmarks[16];
+                        const rShoulder = landmarks[12];
+                        if (rElbow && rWrist && rShoulder) {
+                             ctx.beginPath();
+                             ctx.moveTo(rShoulder.x * canvas.width, rShoulder.y * canvas.height);
+                             ctx.lineTo(rElbow.x * canvas.width, rElbow.y * canvas.height);
+                             ctx.lineTo(rWrist.x * canvas.width, rWrist.y * canvas.height);
+                             ctx.strokeStyle = color;
+                             ctx.lineWidth = 6;
+                             ctx.stroke();
+                        }
+                    }
+                    
+                    const drawCorrectiveShoulder = (landmarks, color) => {
+                        if (!landmarks) return;
+                        const lShoulder = landmarks[11];
+                        const lHip = landmarks[23];
+                        const rShoulder = landmarks[12];
+                        const rHip = landmarks[24];
+                        
+                        if (lShoulder && lHip) {
+                            ctx.beginPath();
+                            ctx.moveTo(lShoulder.x * canvas.width, lShoulder.y * canvas.height);
+                            ctx.lineTo(lHip.x * canvas.width, lHip.y * canvas.height);
+                            ctx.strokeStyle = color;
+                            ctx.lineWidth = 6;
+                            ctx.stroke();
+                        }
+                        if (rShoulder && rHip) {
+                            ctx.beginPath();
+                            ctx.moveTo(rShoulder.x * canvas.width, rShoulder.y * canvas.height);
+                            ctx.lineTo(rHip.x * canvas.width, rHip.y * canvas.height);
+                            ctx.strokeStyle = color;
+                            ctx.lineWidth = 6;
+                            ctx.stroke();
+                        }
+                    }
+
+                    if (isCorrectForm) {
+                       drawCorrectiveElbow(results.poseLandmarks, drawColor);
+                       drawCorrectiveShoulder(results.poseLandmarks, drawColor);
+                    } else {
+                       drawCorrectiveElbow(results.poseLandmarks, '#ff416c');
+                       drawCorrectiveShoulder(results.poseLandmarks, '#ff416c');
+                    }
+                    
+                    // Update last angles for next frame's comparison
+                    lastElbowAngle = leftElbowAngle;
+                    lastShoulderAngle = leftShoulderAngle;
+
+                }
+                feedbackDiv.classList.remove('hidden');
+            } else {
+                 feedbackText.textContent = "Adjust your position. Can't see your full body.";
+                 feedbackDiv.classList.add('bg-red-600', 'text-red-200');
+                 feedbackDiv.classList.remove('bg-green-600', 'text-green-200', 'bg-gray-700', 'text-teal-300');
+            }
+            ctx.restore();
+        };
+
+        const startTraining = async () => {
+            if (stream) {
+                return;
+            }
+            loadingDiv.classList.remove('hidden');
+            try {
+                // Initialize MediaPipe Pose
+                pose = new Pose({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`,
+                });
+                pose.setOptions({
+                    modelComplexity: 1,
+                    smoothLandmarks: true,
+                    enableSegmentation: false,
+                    smoothSegmentation: true,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                pose.onResults(onResults);
+
+                // Start the camera feed
+                stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                video.srcObject = stream;
+                
+                video.onloadedmetadata = () => {
+                    video.play();
+                    // Mirror the video and canvas for intuitive use
+                    video.style.transform = 'scaleX(-1)';
+                    canvas.style.transform = 'scaleX(-1)';
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    
+                    // Start the MediaPipe camera
+                    camera = new Camera(video, {
+                        onFrame: async () => {
+                            await pose.send({ image: video });
+                        },
+                        width: video.videoWidth,
+                        height: video.videoHeight
+                    });
+                    camera.start();
+
+                    loadingDiv.classList.add('hidden');
+                    startButton.classList.add('hidden');
+                    stopButton.classList.remove('hidden');
+                    feedbackDiv.classList.remove('hidden');
+                    showMessage('Training started! Perform your dumbbell curls in front of the camera.', 'success');
+                };
+            } catch (err) {
+                console.error("Error accessing camera or loading model: ", err);
+                loadingDiv.classList.add('hidden');
+                showMessage('Camera access denied or model failed to load. Please allow camera access.', 'error', 5000);
+            }
+        };
+
+        const stopTraining = () => {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+                video.srcObject = null;
+                camera.stop();
+                pose.close();
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                startButton.classList.remove('hidden');
+                stopButton.classList.add('hidden');
+                feedbackDiv.classList.add('hidden');
+                showMessage('Training stopped.', 'info');
+                // Reset rep count when training stops
+                repCount = 0;
+                repCountElement.textContent = repCount;
+            }
+        };
+
+        startButton.addEventListener('click', startTraining);
+        stopButton.addEventListener('click', stopTraining);
+    </script>
+</body>
+</html>
